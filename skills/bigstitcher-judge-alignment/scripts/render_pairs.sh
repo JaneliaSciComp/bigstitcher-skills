@@ -31,7 +31,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 XML=$(readlink -f "${1:?XML}") || exit 1
-OUT=$(readlink -m "${2:?OUTDIR}"); shift 2
+mkdir -p "${2:?OUTDIR}"; OUT=$(cd "$2" && pwd); shift 2      # (readlink -m is GNU only)
 
 find_shot() {
   [ -n "${SCREENSHOT:-}" ] && [ -x "$SCREENSHOT" ] && { echo "$SCREENSHOT"; return; }

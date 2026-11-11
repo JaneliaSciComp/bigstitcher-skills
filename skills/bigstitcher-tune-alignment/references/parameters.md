@@ -63,6 +63,14 @@ Per pair the log prints `[TP=.. ViewId=A Label=.. >>> TP=.. ViewId=B Label=..]: 
 but not enough remaining inliers (a/b)`); EMBEDDINGS prefixes `EMBEDDINGS nA <-> nB points, a <-> b with a vector,
 a <-> b within R px:`. There is no final total: parse_logs.py sums the pairs.
 
+Notes from use (2026-11-10):
+- `-sr` needs several points of the other view inside the radius (the ratio test compares the best with the second
+  best): a radius well below the point spacing loses candidates instead of gaining them.
+- `-n 3 -r 1 -s 3` are the descriptor defaults; vary them for pairs that stay thin.
+- `-rmc` sets lie just outside `-rme` of the main set when the errors are one broad scatter: not sub-populations.
+- `-vi A -vi B` restricts a label to one pair; `filter-interestpoints -vi S --newLabel L` called once per view builds
+  one common label from per-view thresholds (`--copy`), also from different base labels.
+
 ## embed-interestpoints (the learned descriptor, Java driver)
 
 `-x XML -l LABEL --model hf://JaneliaSciComp/bigstitcher-embedding-translation-stack64 [--arrayName embedding] [--blockSize 128] [view selection]`.
@@ -88,6 +96,15 @@ The log prints `Total number of connected views: N (M missing that are not conne
 N correspondences added` per pair, the error block `Avg Error / Min Error / Max Error: ...px` (the LAST block
 counts), `Removed link from ... (error=E)` for iterative solves, and `Transformation Models:` with one matrix per
 view (parse_logs.py derives rotation, scales and shear from it).
+
+Several labels: `-l a -l b -l c` solves them jointly (`-lw` weights). Every label must exist on every selected view
+("label does not exist for ViewId" otherwise); a view without points in a label gets an empty entry, e.g.
+`filter-interestpoints -l other -vi tp,S --response 10 --newLabel a --copy`. Every solve adds one transform to every
+view, the fixed one included, so `clear-registrations --remove N` undoes the last N solves on all views.
+
+Parallel runs on one project: `JAVA_OPTS='-Xmx2g -Dspark.master=local[1]'` per launcher, one XML file per job (in the
+project folder) and one label per job; the interest-point store can be shared, but one label is written by one job at
+a time (`pair_search.py` does this).
 
 ## clear-registrations / clear-interestpoints
 

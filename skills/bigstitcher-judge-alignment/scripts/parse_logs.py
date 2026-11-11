@@ -272,7 +272,8 @@ def parse_solver(lines):
         ln = strip_ts(raw)
         m = RE_SOLVE_PAIR.search(ln)
         if m:
-            pairs[f"{m.group(1)},{m.group(2)}>{m.group(3)},{m.group(4)}"] = int(m.group(5))
+            k = f"{m.group(1)},{m.group(2)}>{m.group(3)},{m.group(4)}"      # several labels: one line per label and pair
+            pairs[k] = pairs.get(k, 0) + int(m.group(5))
         m = RE_CONNECT.search(ln)
         if m:
             connect[f"{m.group(1)},{m.group(2)}>{m.group(4)},{m.group(5)}"] = int(m.group(7))

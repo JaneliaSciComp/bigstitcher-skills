@@ -47,6 +47,17 @@ Model choice on translation-close data: `TRANSLATION` is the safest with few poi
 scaling but needs many well-spread correspondences per view. Pick the simplest model whose residual is not
 clearly worse than the next one.
 
+## 2b. Comparing runs (learned 2026-11-10)
+
+- Inlier counts and errors compare only at the SAME points, RANSAC tolerance and consensus mode: a tighter `-rme`
+  always gives fewer inliers and a lower error, and the error of the inliers is bounded by the tolerance.
+- Convergence: rematch on the result and solve again with `--dryRun`; the increment (corner displacement of the
+  printed models over the overlap) should be near zero. A view that keeps moving 1-2 px per repeat is only determined
+  to that precision by its links.
+- The solver prints one error per view: with few views, min / avg / max tell which view is the weak one.
+- A check on held-out points favours the alignment made from similar points (structure size): use it for gross
+  errors, not to rank alignments that differ by a few px. The pictures decide.
+
 ## 3. The pictures (BigStitcher-Spark `screenshot`, 0.1.4+)
 
 `render_pairs.sh XML OUTDIR` runs `screenshot -x XML -o OUTDIR --pairs overlapping --planes xy,xz --json` (view selection

@@ -21,7 +21,8 @@ manual rotation use the geometric matchers only, do not improvise around it.
 
 Scripts live in `scripts/` of this skill (`SKILL_DIR`); the judge's scripts in the sibling skill
 `bigstitcher-judge-alignment/scripts/`. The BigStitcher-Spark finder is `../bigstitcher-xml/scripts/find_bigstitcher_spark.sh`.
-Read `references/parameters.md` for the flags and ranges, `references/ml-matching.md` for the learned arm.
+Read `references/parameters.md` for the flags and ranges, `references/ml-matching.md` for the learned arm,
+`references/per-pair-parameters.md` for views of different objectives.
 
 ## 0. Ground rules
 
@@ -155,6 +156,13 @@ Read every level's `report_<level>.md` anyway: the selector cannot see what the 
 **Confirm on the TEST block / apply to the whole dataset**: the same ladder with the grid pinned to the pick, e.g.
 `DETECTORS=ss FACTORS=2.5 MATCHERS=emb SOLVERS=rigid-tr bash SKILL_DIR/scripts/ladder.sh TEST.xml TEST_results "4,4 2,2"`;
 the TEST block should reach inliers, error and connectivity of the same order as the TUNE block.
+
+## 3b. Views that need different parameters (several objectives)
+
+When one label cannot serve every pair (one pair with thousands of links, another with twenty; views of different
+resolution or brightness), give every PAIR its own label with a sigma and threshold per view:
+`scripts/pair_search.py` finds them (parallel, on a roughly aligned working copy), the solver takes all labels at once.
+Read `references/per-pair-parameters.md` first: the findings, the procedure and the command template.
 
 ## 4. Judge
 
