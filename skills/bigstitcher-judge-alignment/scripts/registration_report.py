@@ -5,6 +5,7 @@ What a BigStitcher XML's registration looks like, in numbers. Needs numpy.
   python3 registration_report.py dataset.xml                      # per-view transforms + overlapping pairs
   python3 registration_report.py dataset.xml --ref dataset.xml.orig   # plus: how far every view / pair moved
   python3 registration_report.py dataset.xml --setups 34,35,37-42 --json report.json
+  python3 registration_report.py refined.xml --ref before.xml --max-move 10   # a refinement (ICP): flag what moved too far
 
 Per view: the stack of <ViewTransform> layers (first listed = applied last), the REGISTRATION PART (the layers
 above the calibration: tile placement + registration results) decomposed into rotation angle, scales and shear,
@@ -13,7 +14,11 @@ that fails is flagged -- an affine that drifted into scale or shear usually mean
 Pairs: views whose registered bounding boxes intersect (the rule the matcher uses), overlap fraction, relative
 rotation and scale between the two views. With --ref: the corner displacement of every view (median / max of
 the 8 bounding-box corners, global px) and, per pair, how much B moved RELATIVE to A (a shift common to both
-views does not count). Units: the global frame = calibrated pixels (x/y voxels; z scaled by the calibration).
+views does not count), and the rotation / scales of the CHANGE itself. With --max-move PX as well: a view whose
+corners moved more than PX, or whose change has a rotation, scale or shear beyond the tolerances, is flagged. That is
+the check for a refinement step (ICP, a last affine round): it may only move a view by about the error of the
+registration it started from; more than that, or any rotation / scaling, means it followed wrong links.
+Units: the global frame = calibrated pixels (x/y voxels; z scaled by the calibration).
 """
 import argparse
 import json
@@ -144,6 +149,9 @@ def main():
     ap.add_argument("--rot-tol", type=float, default=1.0, help="translation-close check: max rotation in degrees (default 1)")
     ap.add_argument("--scale-tol", type=float, default=0.01, help="max |scale - 1| (default 0.01)")
     ap.add_argument("--shear-tol", type=float, default=0.01, help="max shear (default 0.01)")
+    ap.add_argument("--max-move", type=float, default=None, metavar="PX",
+                    help="with --ref: flag every view whose corners moved more than PX (global px) and every view whose CHANGE has a "
+                         "rotation / scale / shear beyond the tolerances. For a refinement such as ICP: PX = the ICP max error at most")
     ap.add_argument("--json", metavar="OUT", help="write everything as JSON ('-' = stdout only)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
@@ -156,7 +164,9 @@ def main():
     if not keys:
         sys.exit("no views selected")
 
-    out_views, flags = {}, []
+    if a.max_move is not None and ref is None:
+        sys.exit("--max-move needs --ref")
+    out_views, flags, change_flags = {}, [], []
     for k in keys:
         v = views[k]
         layers = [{"name": n, "type": classify(L), **{kk: vv for kk, vv in decompose(L).items() if kk in ("rotation_deg", "scales", "shear")},
@@ -177,6 +187,20 @@ def main():
             d = np.linalg.norm(((Ms @ C) - (Mr @ C))[:3], axis=0)
             row["change_vs_ref"] = {"corner_disp_median": float(np.median(d)), "corner_disp_max": float(d.max()),
                                     **{kk: vv for kk, vv in decompose(Ms @ np.linalg.inv(Mr)).items() if kk in ("rotation_deg", "scales", "shear")}}
+            if a.max_move is not None:
+                c = row["change_vs_ref"]
+                why = []
+                if c["corner_disp_max"] > a.max_move:
+                    why.append(f"moved {c['corner_disp_max']:.1f} px (more than {a.max_move:g})")
+                if c["rotation_deg"] > a.rot_tol:
+                    why.append(f"rotated by {c['rotation_deg']:.3f} deg")
+                if max(abs(x - 1) for x in c["scales"]) > a.scale_tol:
+                    why.append(f"scaled {min(c['scales']):.4f}..{max(c['scales']):.4f}")
+                if c["shear"] > a.shear_tol:
+                    why.append(f"sheared {c['shear']:.4f}")
+                c["suspicious"] = why
+                if why:
+                    change_flags.append(f"view {k}: " + ", ".join(why))
         out_views[f"{k[0]},{k[1]}"] = row
 
     pairs = []
@@ -218,6 +242,11 @@ def main():
         if ch:
             summary["corner_disp_median_over_views"] = float(np.median([c["corner_disp_median"] for c in ch]))
             summary["corner_disp_max_over_views"] = max(c["corner_disp_max"] for c in ch)
+            summary["change_max_rotation_deg"] = max(c["rotation_deg"] for c in ch)
+            summary["change_scale_range"] = [min(min(c["scales"]) for c in ch), max(max(c["scales"]) for c in ch)]
+        if a.max_move is not None:
+            summary["max_move"] = a.max_move
+            summary["change_flags"] = change_flags
         if pairs and "relative_change_max" in pairs[0]:
             summary["pair_relative_change_max"] = max(p["relative_change_max"] for p in pairs)
     result = {"summary": summary, "views": out_views, "pairs": pairs}
@@ -239,9 +268,17 @@ def main():
               f"max shear {s['max_shear']:.5f} -> {'OK' if not flags else 'FLAG ' + str(len(flags)) + ' view(s)'}")
         for fl in flags[:10]:
             print("     " + fl)
+        if "change_max_rotation_deg" in s:
+            line = (f"   change against {a.ref}: views moved up to {s['corner_disp_max_over_views']:.2f} px, rotation up to "
+                    f"{s['change_max_rotation_deg']:.4f} deg, scales {s['change_scale_range'][0]:.5f} .. {s['change_scale_range'][1]:.5f}")
+            if a.max_move is not None:
+                line += f" -> {'OK' if not change_flags else 'SUSPICIOUS ' + str(len(change_flags)) + ' view(s)'} (--max-move {a.max_move:g} px)"
+            print(line)
+            for fl in change_flags[:10]:
+                print("     " + fl)
         hdr = f"   {'view':>8} {'rot deg':>8} {'scale min..max':>16} {'shear':>7} {'translation (global px)':>34}"
         if ref is not None:
-            hdr += f" {'moved med/max':>16}"
+            hdr += f" {'moved med/max':>16} {'change: rot deg, scales':>30}"
         print(hdr)
         for k in keys:
             v = out_views[f"{k[0]},{k[1]}"]
@@ -250,7 +287,7 @@ def main():
                     f"({r['translation'][0]:9.1f}, {r['translation'][1]:9.1f}, {r['translation'][2]:9.1f})")
             if "change_vs_ref" in v:
                 c = v["change_vs_ref"]
-                line += f" {c['corner_disp_median']:7.2f}/{c['corner_disp_max']:7.2f}"
+                line += f" {c['corner_disp_median']:7.2f}/{c['corner_disp_max']:7.2f}   {c['rotation_deg']:8.4f}, {min(c['scales']):7.4f}..{max(c['scales']):7.4f}"
             print(line)
         if pairs:
             print(f"   {'pair':>14} {'overlap':>8} {'overlap size (px)':>26} {'rel rot':>8} {'rel scale':>9}" + (f" {'rel change med/max':>20}" if ref else ""))

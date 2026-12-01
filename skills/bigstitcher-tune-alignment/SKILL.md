@@ -1,6 +1,6 @@
 ---
 name: bigstitcher-tune-alignment
-description: Find good registration (alignment) settings for a BigStitcher / BigStitcher-Spark / multiview-reconstruction dataset by a coarse-to-fine grid search over interest-point detection (DoG and scale-space DoG, downsampling, threshold), pairwise matching (geometric descriptors and the learned translation-invariant descriptor) and the global solver (translation / rigid / affine, regularised), judged by correspondence counts, solver error and transform plausibility. Use it whenever someone asks which detection, matching or solver parameters to use, why an alignment is wrong or has too few correspondences, wants a parameter sweep or a reproducible recipe for a new tiled or multi-objective light-sheet dataset -- even if they only say "align this", "the stitching looks off" or "find the best settings". Covers translation-close alignments including a known manual rotation between view groups; not multi-view rotation registration.
+description: Find good registration (alignment) settings for a BigStitcher / BigStitcher-Spark / multiview-reconstruction dataset by a coarse-to-fine grid search over interest-point detection (DoG and scale-space DoG, downsampling, threshold), pairwise matching (geometric descriptors and the learned translation-invariant descriptor) and the global solver (translation / rigid / affine, regularised), judged by correspondence counts, solver error and transform plausibility. Use it whenever someone asks which detection, matching or solver parameters to use, why an alignment is wrong or has too few correspondences, wants a parameter sweep or a reproducible recipe for a new tiled or multi-objective light-sheet dataset -- even if they only say "align this", "the stitching looks off" or "find the best settings". Covers translation-close alignments including a known manual rotation between view groups; not multi-view rotation registration. Also covers ICP (iterative closest point) as a refinement of a registration that is already close, for pairs the descriptor matching cannot link -- with the checks ICP needs, because its correspondences are nearest neighbours and look good whether or not they are right: a stability grid (repeats, shifted starts, deliberately wrong starts), how far the views moved, and pictures before and after. Use it when someone asks to "run ICP", "refine with ICP" or to choose the ICP error / RANSAC settings.
 ---
 
 # BigStitcher: tune the alignment by a coarse-to-fine grid search
@@ -22,7 +22,7 @@ manual rotation use the geometric matchers only, do not improvise around it.
 Scripts live in `scripts/` of this skill (`SKILL_DIR`); the judge's scripts in the sibling skill
 `bigstitcher-judge-alignment/scripts/`. The BigStitcher-Spark finder is `../bigstitcher-xml/scripts/find_bigstitcher_spark.sh`.
 Read `references/parameters.md` for the flags and ranges, `references/ml-matching.md` for the learned arm,
-`references/per-pair-parameters.md` for views of different objectives.
+`references/per-pair-parameters.md` for views of different objectives, `references/icp.md` before any ICP run.
 
 ## 0. Ground rules
 
@@ -163,6 +163,31 @@ When one label cannot serve every pair (one pair with thousands of links, anothe
 resolution or brightness), give every PAIR its own label with a sigma and threshold per view:
 `scripts/pair_search.py` finds them (parallel, on a roughly aligned working copy), the solver takes all labels at once.
 Read `references/per-pair-parameters.md` first: the findings, the procedure and the command template.
+
+## 3c. ICP: refine a registration that is already close
+
+For a pair the descriptor matching cannot link although the views are nearly in place (few points, a view placed from
+metadata or from other data of the same instrument). ICP links every point to its NEAREST neighbour within `-ime` and
+moves the views until the links stop changing. **Its links are deceiving: it finds them whenever the points are dense
+enough, and their error is below `-ime` by construction.** In a test a view put 60 px off was "matched" on 42 to 190
+links per pair and stayed 69 px wrong; an affine ICP on an aligned project reported 70 to 180 links per pair at 3 px
+and had scaled the views to 0.96. So an ICP result is never judged by its links or its error. Read
+`references/icp.md` first; in short:
+
+1. Working copy; pictures of the start in a box on the sample (`zoom_pairs.py` of the judge skill), so the error ICP
+   has to remove is known. The start must be closer to the truth than the points are apart.
+2. `icp_stability.py XML OUT --label L --ime 10,20,30 --rme none,5,8 [--setups 0-2] [--fixed TP,SETUP]` -- never
+   writes the project. Per setting: repeats, starts shifted by half the ICP error (must come back), starts shifted by
+   three times the ICP error (must be refused). Verdicts STABLE / LOOSE / UNSTABLE / INCOMPLETE, the chance level (links
+   behind a false result), and whether the stable settings agree.
+3. Pick a STABLE setting among neighbours that agree, never the one with the most links. Translation model; RANSAC on,
+   its tolerance below the ICP error.
+4. `LABEL=L IME=.. RME=.. FIXED=.. SETUPS=.. BOX=x0,y0,z0,x1,y1,z1 bash icp_refine.sh XML OUT` -- once. It keeps
+   `XML.before_icp`, prints what moved and renders every pair before and after, the box at full scale.
+5. Judge, ALWAYS with the pictures: the doubles of the start gone in xy and xz, no new ones. And with the movement:
+   a view that moved further than the start could have been off, or that was rotated or scaled, is suspicious whatever
+   the pictures show (they only show where there is sample). A few px or a blurry view: `crosscorrelate_pairs.sh`
+   before and after, same box. Not convinced: `cp XML.before_icp XML`.
 
 ## 4. Judge
 

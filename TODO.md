@@ -38,11 +38,31 @@ Stephan, 2026-12-01, when the check was added to the judge skill: "ultimately, w
 needed at most for the pictures, and section 4 of `quality-metrics.md` keeps its reading rules. The present scripts
 are the reference to test it against: the same pair in the same box must give the same shift.
 
-## Cross-correlation: choose the box from the interest points
+## A reader for the interest points: the box on the sample, the spacing of the points
 
-Without `--box` every pair is measured in the centre of its overlap. When the sample does not fill the overlap, that
-box holds background and out-of-focus light and the reading is wrong by several px (`quality-metrics.md`, section 4,
-"The box decides what is measured"). The box has to be given by hand today.
+No script of these skills reads the interest-point store (`interestpoints.n5` / `interestpoints.zarr`); they only see
+what the logs and the XML say. Two things are therefore left to the user:
 
-To do: `crosscorrelation.py plan` places the box where the interest points (or, when there are any, the
-correspondences) of the two views are dense inside the overlap, and prints which box it chose and why.
+- **The box on the sample.** The cross-correlation (`crosscorrelate_pairs.sh`) and the zoomed pictures (`zoom_pairs.py`)
+  need a box where both views show the sample. Without `--box` the cross-correlation measures the centre of each
+  pair's overlap; when the sample does not fill the overlap, that box holds background and out-of-focus light and
+  the reading is wrong by several px (`quality-metrics.md`, section 4). `zoom_pairs.py` has no default at all.
+- **The spacing of the points, for ICP.** The ICP error must stay below the typical distance between neighbouring
+  points (`skills/bigstitcher-tune-alignment/references/icp.md`). Today that is found out indirectly: `icp_stability.py`
+  shows by its wrong starts that a setting accepts chance links.
+
+To do: a small reader for both store formats (points per view in global coordinates, correspondences per pair), and on
+top of it (1) `crosscorrelation.py plan` and `zoom_pairs.py` place the box where the points, or the correspondences
+when there are any, of the two views are dense inside the overlap, and print which box they chose and why; (2)
+`icp_stability.py` prints the nearest-neighbour distance of the points per view inside the overlap next to the ICP
+errors it is asked to try.
+
+## ICP: the stability grid copies the interest points once per run
+
+`icp_stability.py` gives every run its own working copy, including the whole interest-point store, and deletes it
+when the run is read (ICP writes the correspondences of a label, so runs cannot share a store). The whole store is
+copied, with every label and every view, also when `--setups` selects a few views: fine while the store is small
+(megabytes), slow and disk-hungry for a large project with many labels.
+
+To do: copy only the label and the views of the run, or let the runs share the points and keep their correspondences
+apart.

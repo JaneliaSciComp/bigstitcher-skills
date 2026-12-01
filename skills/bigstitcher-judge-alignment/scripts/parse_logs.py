@@ -10,7 +10,8 @@ Recognised logs (the kind is detected from the content):
   detect   detect-interestpoints: points per view (the block after "Computed all interest points, statistics:"),
            noise floor per view / pooled, the derived threshold, min/max intensity, the argument list
   match    match-interestpoints: one result per view pair -- inliers, candidates, inlier %, average error, or the
-           failure reason (too few candidates / no model / too few inliers); multi-consensus and ICP results;
+           failure reason (too few candidates / no model / too few inliers); multi-consensus and ICP results
+           (ICP: matches and iterations per pair, or "too_few_matches"; a note that ICP links prove nothing by themselves);
            the EMBEDDINGS prefix (points with a vector, points within the radius)
   solver   solver: connected views, pairs with correspondences, the LAST Avg/Min/Max error block, removed links,
            disconnected groups, per-view transformation models (rotation, scaling, shear derived from the matrix)
@@ -36,6 +37,7 @@ RE_FEW_CAND = re.compile(r"Not enough correspondences found (\d+), should be at 
 RE_MC = re.compile(r"Found (\d+) set\(s\) containing (\d+)/(\d+) inliers \((\d+)%\) with min/avg/max set-error "
                    r"\(([\d.]+)/([\d.]+)/([\d.]+)\)")
 RE_ICP = re.compile(r"Found (\d+) matches, avg error \[px\] ([\d.]+) after (\d+) iterations")
+RE_ICP_FEW = re.compile(r"Not enough corresponding points found \(only (\d+)/(\d+)\)")
 RE_EMB = re.compile(r"EMBEDDINGS (\d+) <-> (\d+) points(?:, (\d+) <-> (\d+) with a vector)?(?:, (\d+) <-> (\d+) within ([\d.]+) px)?: (.*)$")
 RE_EMB_FEW = re.compile(r"(\d+) candidates, not enough \(need >= (\d+)\)")
 RE_LOADED = re.compile(r"Loaded (\d+) corresponding interest points")
@@ -219,6 +221,10 @@ def classify_result(text):
     if m:
         r.update({"status": "ok", "method": "ICP", "inliers": int(m.group(1)), "avg_error": fnum(m.group(2)), "iterations": int(m.group(3))})
         return r
+    m = RE_ICP_FEW.search(text)
+    if m:
+        r.update({"status": "too_few_matches", "method": "ICP", "inliers": int(m.group(1)), "min_required": int(m.group(2))})
+        return r
     m = RE_FEW_INL.search(text)
     if m:
         r.update({"status": "too_few_inliers", "inliers": int(m.group(1)), "min_required": int(m.group(2)), "candidates": int(m.group(3))})
@@ -261,7 +267,8 @@ def parse_match(lines):
            "inliers_total": sum(inl), "candidates_total": sum(cand),
            "inliers_min": min(inl) if inl else 0, "inliers_median": statistics.median(inl) if inl else 0, "inliers_max": max(inl) if inl else 0,
            "avg_error_mean": (sum(e * p["inliers"] for e, p in zip(err, [q for q in ok if "avg_error" in q])) / max(sum(inl), 1)) if err else None,
-           "failures": sorted(set(p["status"] for p in failed))}
+           "failures": sorted(set(p["status"] for p in failed)),
+           "icp": any(p.get("method") == "ICP" for p in pairs.values())}
     return {"pairs": pairs, "totals": tot}
 
 
@@ -362,7 +369,7 @@ def summarize(r, show_pairs=False):
     a = r.get("args", {})
     if a:
         keys = [k for k in ("-l", "--label", "--method", "-m", "-s", "-t", "--noiseFactor", "-dsxy", "-dsz", "-i0", "-i1", "--anisotropy",
-                            "-tm", "-rm", "--lambda", "-rme", "-rmni", "-rmir", "-sr", "--descriptorRatio", "--minSimilarity", "-fv", "--dryRun") if k in a]
+                            "-tm", "-rm", "--lambda", "-ime", "--icpUseRANSAC", "-rme", "-rmni", "-rmir", "-sr", "--descriptorRatio", "--minSimilarity", "-fv", "--dryRun") if k in a]
         print("   args: " + " ".join(f"{k} {a[k]}" if a[k] is not True else k for k in keys))
     if r["kind"] == "detect":
         print(f"   points: {t['points']:,} over {t['n_views']} views (min {t['min']:,} / median {t['median']:,.0f} / max {t['max']:,})")
@@ -384,6 +391,9 @@ def summarize(r, show_pairs=False):
                 + (f"; avg error {t['avg_error_mean']:.2f}" if t.get("avg_error_mean") else "")
                 + (f"; failures: {', '.join(t['failures'])}" if t.get("failures") else ""))
         print(line)
+        if t.get("icp"):
+            print("   NOTE ICP: these links are nearest neighbours under the registration it started from. Their number and their error\n"
+                  "        (always below -ime) do not show that they are right: look at the pictures, check how far the views moved.")
         if show_pairs:
             for k, p in sorted(r["pairs"].items(), key=lambda kv: -kv[1].get("inliers", 0)):
                 extra = f"  err {p['avg_error']:.2f}" if "avg_error" in p else ""

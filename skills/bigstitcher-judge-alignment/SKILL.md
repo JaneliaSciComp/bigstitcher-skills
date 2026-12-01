@@ -1,6 +1,6 @@
 ---
 name: bigstitcher-judge-alignment
-description: Judge whether a BigStitcher / BigStitcher-Spark / multiview-reconstruction registration is good, from the numbers in the detect / match / solver logs and the XML itself -- inliers per view pair, failed pairs, connected views, solver residual error, and the plausibility of the solved transforms (rotation, scale, shear on data that should only translate) -- and say what to change next. Use it whenever someone asks "is this alignment good", "did the registration work", "why are there so few correspondences", "which of these two runs is better", wants a verdict on a solver log or an XML, or after any alignment run (also those driven by bigstitcher-tune-alignment). Renders headless BigDataViewer pictures of the view pairs with BigStitcher-Spark's `screenshot` command (0.1.4+) and reads them, and can measure how far apart two registered views really are by cross-correlating the image data (each view fused alone into the same box) -- the check for pairs with few or no correspondences and for comparing candidate registrations.
+description: Judge whether a BigStitcher / BigStitcher-Spark / multiview-reconstruction registration is good, from the numbers in the detect / match / solver logs and the XML itself -- inliers per view pair, failed pairs, connected views, solver residual error, and the plausibility of the solved transforms (rotation, scale, shear on data that should only translate) -- and say what to change next. Use it whenever someone asks "is this alignment good", "did the registration work", "why are there so few correspondences", "which of these two runs is better", wants a verdict on a solver log or an XML, or after any alignment run (also those driven by bigstitcher-tune-alignment). Renders headless BigDataViewer pictures of the view pairs with BigStitcher-Spark's `screenshot` command (0.1.4+) and reads them, and can measure how far apart two registered views really are by cross-correlating the image data (each view fused alone into the same box) -- the check for pairs with few or no correspondences and for comparing candidate registrations. Knows that ICP (iterative closest point) results cannot be judged by their correspondences, which are nearest neighbours and look good whether or not they are right: there the verdict comes from pictures of a box on the sample at full scale, before and after, and from how far ICP moved, rotated or scaled the views.
 ---
 
 # BigStitcher: judge an alignment
@@ -36,7 +36,11 @@ of the verdict are missing.
    pairs with their reason. The TOTAL of inliers is the score of a configuration; the failed pairs are the first
    place to look (`Not enough correspondences` = too few detections in the overlap; `not enough remaining
    inliers (a/12)` = candidates without a consistent set: wrong scale of structure, a pair that barely overlaps,
-   or a rotation the matcher cannot absorb).
+   or a rotation the matcher cannot absorb). **ICP is different** (`Found N matches, avg error ... after I
+   iterations`; the summary prints a NOTE): its links are nearest neighbours under the registration it started from.
+   It finds them whenever the points are dense enough and their error is below `-ime` by construction, so neither the
+   count nor the error counts as evidence, here or in the solve that follows. An ICP result is judged by steps 4 to 6
+   only: quality-metrics.md section 1b.
 3. **Global solve.** `parse_logs.py solve.log --pairs`: connected views (all? which are missing?), the last
    `Avg / Min / Max Error` block, removed links, and the per-view models with their rotation / scales / shear.
    Expect the average error near the localisation precision of the detections (about 0.5-1 voxel at the
@@ -45,7 +49,11 @@ of the verdict are missing.
    part of every view decomposed (rotation deg, scales, shear; translation-close rule: rotation <= 1 deg,
    |scale - 1| <= 1 %, shear <= 1 %), the overlapping pairs with their relative rotation and scale, and the change
    against the start (corner displacement per view, relative change per pair). A view that moved far more than
-   the others, or an affine that drifted into scale / shear, means wrong or too few links on that view.
+   the others, or an affine that drifted into scale / shear, means wrong or too few links on that view. For a
+   REFINEMENT (ICP, a last round on a registration that was already close) add `--max-move PX` with the registration
+   before as `--ref`: every view that moved more than PX, or whose change has a rotation, scale or shear beyond the
+   tolerances, is listed as SUSPICIOUS. PX = what the start could have been off, at most the ICP error. A refinement
+   that moves a view further, or rotates or scales it, followed wrong links, however good its numbers look.
 5. **Pictures.** `bash SKILL_DIR/scripts/render_pairs.sh /abs/solved.xml OUT/shots` renders every overlapping pair
    of the selected views (env `VIEWS="-vi 0,0 -vi 0,1"` or `VIEWS="--channelId 0"`; one timepoint per call) under the
    current registration: view A magenta, view B green, a maximum projection over the pair's overlap box in the xy
@@ -61,6 +69,12 @@ of the verdict are missing.
    changed. The reading rules, the caveats (dense tissue wants `--render slice`) and the cost are in
    quality-metrics.md section 3. No `screenshot` launcher (exit 3): say so and name the pairs to look at in
    BigDataViewer -- the failed ones, the fewest inliers, the view with the largest change.
+   **Errors of a few px, and every ICP result:** the whole-overlap pictures are too coarse (the summary prints the
+   scale; at 0.4 image px per global px a 12 px correction is invisible). `python3 SKILL_DIR/scripts/zoom_pairs.py
+   /abs/solved.xml OUT/zoom --box x0,y0,z0,x1,y1,z1` draws the pairs in ONE box on the sample at 1 to 4 image px per
+   global px (a slice through the box centre, xy and xz; `--depth D` for a thin projection). The frame is the box, not
+   the registration: the same call on the XML before (`--ranges-from OUT/zoom/zoom.json`) gives a congruent picture to
+   compare with. An ICP result without these two pictures has not been judged.
 6. **Cross-correlation, when the correspondences cannot tell.** A pair with few or no inliers, a view that was placed
    without links of its own (an average, a manual transform), pictures that are inconclusive, or two candidate
    registrations of the same data: `bash SKILL_DIR/scripts/crosscorrelate_pairs.sh /abs/solved.xml OUT/cc --box
@@ -86,6 +100,8 @@ Inliers: total T (per pair min/median/max)       Solver error: avg / min / max p
 Transforms vs expectation (translation-close): max rotation deg, scale range, max shear -- OK / FLAG <views>
 Change vs start: median / max corner displacement px per view
 Pictures: N pairs in OUT/shots (xy, xz) -- clean | doubles on sA-sB (~D px) | z offset on ... | not rendered (<why>)
+Zoom (refinements, ICP): box ..., S image px per global px, before vs after -- doubles gone | unchanged | new doubles on sA-sB
+ICP only: moved / rotated / scaled per view vs what the start could have been off; links vs the chance level; stable?
 Cross-correlation: box ..., sA-sB D px (along / across the z axis of sX), a known-good pair reads D0 px -- agrees | off | not run
 Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concrete change>
 ```
@@ -93,11 +109,19 @@ Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concre
 ## Scripts
 
 - `scripts/parse_logs.py LOG... [--pairs] [--json OUT]` -- stdlib; recognises detect / match (incl. EMBEDDINGS,
-  multi-consensus, ICP) / solver logs; sums the pairs, keeps the last error block, derives rotation,
-  scales and shear from the printed models. Numbers must use '.' as decimal separator (`JAVA_TOOL_OPTIONS=
+  multi-consensus, ICP with its `too_few_matches` failures and a NOTE that ICP links are not evidence) / solver logs;
+  sums the pairs, keeps the last error block, derives rotation, scales and shear from the printed models. Numbers must use '.' as decimal separator (`JAVA_TOOL_OPTIONS=
   "-Duser.language=en -Duser.country=US"`).
-- `scripts/registration_report.py XML [--ref XML] [--setups 0-5] [--json OUT]` -- numpy; per-view transform
-  decomposition and translation-close flags, overlapping pairs, change vs a reference XML.
+- `scripts/registration_report.py XML [--ref XML] [--max-move PX] [--setups 0-5] [--json OUT]` -- numpy; per-view
+  transform decomposition and translation-close flags, overlapping pairs, change vs a reference XML (corner
+  displacement, rotation and scales of the change); with `--max-move` the views a refinement moved too far, rotated or
+  scaled are listed as SUSPICIOUS.
+- `scripts/zoom_pairs.py XML OUTDIR --box x0,y0,z0,x1,y1,z1 [--pairs 'A,B;C,D'] [--setups 0-2] [--planes xy,xz] [--depth D]
+  [--scale S] [--ranges-from OTHER/zoom.json] [-- screenshot flags]` -- stdlib (Pillow optional); the pairs in one box of
+  the global frame at 1 to 4 image px per global px through `screenshot --transform`, A magenta / B green, files
+  `zoom_s<A>_s<B>_<plane>.png` and `zoom.json`. With Pillow every image is rendered twice so that the display ranges come
+  from inside the box (a dim box otherwise shows one colour). About a second per image. The same `--box` grammar as
+  the cross-correlation: use one box for both.
 - `scripts/render_pairs.sh XML OUTDIR [screenshot flags]` -- BigStitcher-Spark `screenshot` with the judge's defaults
   (`--pairs overlapping --planes xy,xz --json`), any flag of the command passes through (`--pairs 'A,B'`, `--overview`,
   `--single`, `--render slice`, `--depth`, `--level`, `--width`, `--min/--max`, `--dryRun`); prints one line per image
@@ -125,4 +149,4 @@ Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concre
   data), the band-pass, the masked normalised cross-correlation by FFT and the peak.
 
 Use absolute paths for the XML. All scripts only read the project; `screenshot` never writes the XML, and
-`crosscorrelate_pairs.sh` writes only into its OUTDIR.
+`crosscorrelate_pairs.sh` and `zoom_pairs.py` write only into their OUTDIR.

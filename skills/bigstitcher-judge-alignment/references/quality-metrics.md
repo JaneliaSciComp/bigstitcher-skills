@@ -24,6 +24,37 @@ Purity (what fraction of the inliers is truly correct) is not observable without
 absorb a few percent of wrong ones. Treat a collapse of the inlier count or an exploding solver error as the
 tripwire, not a purity estimate.
 
+## 1b. ICP links are not evidence
+
+ICP (`-m ICP`) links every point to its NEAREST neighbour in the other view within `-ime` px under the registration
+it starts from, fits the model, repeats. Nothing checks that two points look alike or sit in a similar constellation.
+Therefore:
+
+- the NUMBER of links counts the points that have any neighbour within `-ime`; in a dense cloud that is most of them;
+- the ERROR is below `-ime` (with `--icpUseRANSAC`: below `-rme`) by construction, and so is the solver error after it;
+- from a start that is too far off, ICP converges somewhere else and prints the same kind of line;
+- with a rigid or affine model it rotates, scales and shears a view until more points have a close neighbour.
+
+Seen in tests: a view put 60 px off, "matched" on 42 to 190 links per pair at 8 to 14 px, ended 69 px from its place;
+an affine ICP on a project that was already aligned reported 71 to 177 links per pair at 3 px and had moved the views
+by 69 and 148 px at their corners with scales of 0.96 to 0.98.
+
+| what you are shown | what it is worth |
+|---|---|
+| N links, avg error E px, all views connected | nothing by itself |
+| a pair near the minimum (12) or near the chance level of `icp_stability.py` | no weight; a view held only by such pairs is not determined |
+| a view moved more than the start could have been off, or more than `-ime` (ICP walked) | suspicious: `registration_report.py --ref BEFORE --max-move PX` lists it |
+| any rotation above ~1 degree, scale off by more than 1 %, shear, from an ICP round | suspicious, also when the pictures look fine: they only show where there is sample, and a wrong scale does its damage where there is none |
+| ICP without RANSAC, or with `-rme` >= `-ime` (it then filters nothing) | chance links were not filtered at all |
+| the result changes with a repeat, a small shift of the start, or a neighbouring `-ime` / `-rme` | the points do not determine it; the spread is its uncertainty |
+| the zoomed pictures before and after (section 3): doubles of the start gone in xy and xz, none new | the evidence. Always required |
+| the cross-correlation before and after in the same box (section 4) | the measurement when the pictures cannot decide (a few px, blurry views) |
+
+A verdict on an ICP result names, in this order: what the start looked like (pictures, how far off), what ICP changed
+per view, what the pictures show afterwards, and how stable the result is. GOOD needs all four; without before / after
+pictures at a scale that resolves the change the verdict is "not judged". Running ICP and its stability grid:
+`bigstitcher-tune-alignment`, `references/icp.md`.
+
 ## 2. The global solve (the tripwires)
 
 `solver` prints `Total number of connected views: N (M missing ...)`, the error block `Avg / Min / Max Error`, and
@@ -92,6 +123,25 @@ Read them in this order:
 - **calibrate your eye** once per dataset: `apply-transformation -x COPY.xml --translate 20,0,0 -vi 0,S` on a scratch
   copy, then the same pair pictures -- that is what a 20 px error looks like at this scale (BigStitcher-Spark's own
   test does exactly this).
+
+**Zoomed pictures (`zoom_pairs.py`), for errors of a few px and for every refinement.** The pair pictures above show
+the whole overlap: a 2000 px overlap is drawn at 0.5 image px per global px and projected through its whole depth. An
+error of 10 px is then 5 image px inside a blur, and two registrations that differ by that much give pictures that
+look the same (tested: a 12 px correction, before and after indistinguishable). `zoom_pairs.py XML OUTDIR --box
+x0,y0,z0,x1,y1,z1` renders ONE box of the global frame, a few hundred px per side, where the sample is in focus in both
+views: a slice through the box centre (`--depth D`: a thin projection), xy and xz, at 1 to 4 image px per global px.
+
+- The frame is the box, so pictures of two registrations (the XML before and after) are congruent: put them side by
+  side, a structure that is a double before must be white after, in xy and in xz.
+- A double D image px apart is D / scale global px. At scale 2 about 3 px can be seen on sharp structure; on a view
+  with a long point spread function much less, and a single slice then shows different parts of a structure in the
+  two views (try `--depth 20`). Below that the cross-correlation measures, the picture only confirms.
+- The box must hold structure in BOTH views. One colour only: wrong box, or wrong display range (the script takes the
+  range inside the box when Pillow is there; otherwise `-- --range S=lo:hi`).
+- The pictures show where the sample is, not the rest of the volume: a wrong rotation or scale that fits the sample
+  locally stays invisible. That is what the movement check (`--max-move`) is for.
+- Take the box from the overview pictures (`screenshots.json` holds the box and the scale of every image), or from
+  where the interest points lie; use the same one for the cross-correlation.
 
 Two things the pictures always show and that mean nothing: the margin around the overlap box is single-view
 territory and therefore pure magenta on one side and pure green on the other; and camera noise differs between the

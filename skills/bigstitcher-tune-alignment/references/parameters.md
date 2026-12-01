@@ -45,7 +45,7 @@ embedding; a copy would need its own) so matchers never share correspondence lis
 | `-m PRECISE_TRANSLATION` | geometric local descriptors (3 neighbours, `-n`, `-r` redundancy, `-s` significance 3), translation-invariant, no search radius needed (`-sr` optional) | the default geometric arm |
 | `-m FAST_ROTATION` | rotation-invariant geometric hashing; use when the views may be rotated against each other (unknown manual rotation) | |
 | `-m EMBEDDINGS` | the learned descriptors stored by `embed-interestpoints` (one 64-D vector per point); needs `-sr` (the registration's uncertainty in global px: 20 for a pre-registered set, 300-500 for raw stage metadata), `--descriptorRatio 0.85`, `--minSimilarity 0.3`; no `-n/-r/-s`, no grouping | the learned arm |
-| `-m ICP` | iterative closest point, refinement only (`-ime`, `-iit`) | |
+| `-m ICP` | iterative closest point: links every point to its nearest neighbour within `-ime E` (default 5 px) under the current registration, fits `-tm`, repeats (`-iit`, 200). `--icpUseRANSAC -rme T` keeps only the links that agree on one model per iteration (T below E). Refinement of a close registration only, and its links prove nothing by themselves: `icp.md`, `icp_stability.py`, `icp_refine.sh` | `-tm TRANSLATION`, RANSAC on |
 | `-m LOAD_CANDIDATES --candidatesPath X.n5` | RANSAC on candidates you computed elsewhere | |
 | `-tm TRANSLATION | RIGID | AFFINE` + `-rm NONE | TRANSLATION | RIGID | AFFINE --lambda 0.1` | the PAIRWISE RANSAC model (and its regulariser). Translation-close problems: `-tm TRANSLATION -rm NONE` | |
 | `-rme E` | RANSAC max error in global px: about the localisation error at the detection level, ~2.5 x dsXY at coarse levels, 2-2.5 at full resolution (sweep.sh: max(2, 2.5 x dsXY)) | |
@@ -61,7 +61,8 @@ embedding; a copy would need its own) so matchers never share correspondence lis
 Per pair the log prints `[TP=.. ViewId=A Label=.. >>> TP=.. ViewId=B Label=..]: Remaining inliers after RANSAC: I of C
 (P%) with average error E`, or the failure (`Not enough correspondences found`, `NO Model found`, `Model found
 but not enough remaining inliers (a/b)`); EMBEDDINGS prefixes `EMBEDDINGS nA <-> nB points, a <-> b with a vector,
-a <-> b within R px:`. There is no final total: parse_logs.py sums the pairs.
+a <-> b within R px:`. ICP prints `Found N matches, avg error [px] E after I iterations (minNumMatches=12)` or
+`Not enough corresponding points found (only n/12)`. There is no final total: parse_logs.py sums the pairs.
 
 Notes from use (2026-11-10):
 - `-sr` needs several points of the other view inside the radius (the ratio test compares the best with the second
