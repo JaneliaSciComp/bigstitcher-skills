@@ -112,7 +112,62 @@ the total). ds5-fly-brain-3 2x2 block (overlap boxes 21,000 px deep, 120 Gpx^3 -
 makes `--auto` sample that level and stalls for minutes on big data (use `--level` only with `--min/--max`).
 `dataset.xml.orig` is a valid `-x`. Plan a minute or more per saved level on big blocks, seconds on small projects.
 
-## 4. Verdict template
+## 4. Cross-correlation of the image data (`crosscorrelate_pairs.sh`)
+
+Correspondences judge a registration by the points that were matched; where there are few of them, or none, they say
+nothing. The cross-correlation asks the image data directly and uses no interest points: every view of a pair is fused
+ALONE into the same box of the global frame under the registration to judge, and the 3-D shift that makes the two
+volumes most alike is measured. A perfect registration gives a shift of 0.
+
+What it does: a working copy of the XML gets a `<BoundingBoxDefinition>` in global coordinates; `create-fusion-container
+-b` and one `fusion -vi T,S -c <channel>` per view write the views side by side on one grid; the volumes are averaged
+to a grid of 2 px, limited to where each view has data (inside its image, and not exactly 0, which is the padding of a
+deskewed or cropped stack; `--keep-zeros` when 0 is a real intensity), band-passed (difference of two Gaussians, 1.5
+and 8 grid steps), and correlated for every shift up to 40 px per axis (Pearson coefficient over the common voxels, by
+FFT); the maximum is refined by a parabola per axis. Output per pair: `sA is displaced by (x, y, z) px against sB`
+(moving A by the negative of it would align them), the length, the correlation at the peak, at zero shift and the
+best value at least 6 grid steps away from the peak, and the common volume.
+
+When to use it: a pair with few or no inliers; a view placed without correspondences of its own (the average of other
+datasets, a manual transform, metadata); ICP results, whose links are nearest neighbours and therefore always look
+good; pictures that cannot decide; two candidate registrations of the same data (same `--box`, one OUTDIR per XML).
+
+Rules for reading it:
+
+- **It is a check, not a registration.** Never apply the shift it reports: a registration corrected by its own judge
+  reads 0 by construction, and nothing independent is left.
+- **The box decides what is measured.** It must hold sample that is in focus in both views, at the place where the
+  registration was determined (where the correspondences are). Without `--box` each pair gets the centre of its
+  overlap, cut to the voxel budget; when the sample does not fill the overlap, that box holds background and
+  out-of-focus light, which correlate too but not at the true shift (on a thin sample, a box beside the sample read
+  4 to 7 px for pairs that read below 2 px in a box on it). Take the box from the pictures or from where the interest
+  points lie, and give it explicitly.
+- **Calibrate on a pair that is known to be good**, in the same dataset and with a comparable box: the method has its
+  own scatter, and that pair's reading is the zero of the scale. Across the optical axes it is small, about one grid
+  step. ALONG the optical (z) axis of a view with coarse z sampling or a long PSF it is several px: a third of that
+  view's slice spacing is not unusual (the output names the axis, the slice spacing in global px and the part of the
+  shift along and across it). A shift that lies along that axis and stays within this scatter is not evidence of an
+  error; the same length ACROSS the axis is.
+- **The peak must stand out.** `correlation P at the peak, Z at zero shift, E elsewhere`: P clearly above E (the script
+  notes a difference below 0.03) means a defined peak; P close to E is a ridge or a second candidate, then the
+  direction can be trusted more than the px. P itself depends on the views: 0.8 to 0.9 between views that see the
+  sample alike, 0.5 to 0.7 between views of different orientation or PSF is normal; below 0.2 there is little common
+  structure in the box (wrong box, empty view). P at the search limit means the true shift is larger: `-- --search`.
+- **Three views, one box: the shifts must close.** (A against C) minus (B against C) equals (A against B) to within
+  2 to 3 px when all three peaks are sound; a triangle that is further open points at the pair with the flattest
+  peak, usually the two views with the coarsest sampling.
+- **One shift per box.** A scale, shear or rotation error, or a local misalignment inside the box, is averaged into
+  one vector. Several smaller boxes (one run per `--box`) show a gradient; an affine that was determined in a thin
+  part of the volume can be right there and several px off elsewhere.
+- **A start that is far off** (metadata, a pre-alignment): `-- --search 130 --downsample 4` finds shifts of 100 px,
+  to a few px; a single shift describes such a state only roughly.
+
+Cost: the fused volumes are float32 at full resolution, 4 bytes per voxel of the box and view, so the automatic box is
+cut to 3e8 voxels (1.2 GB per view; `--max-voxels`). On a workstation with the data on a local disk three views of a
+2e8-voxel box fuse in about 15 s and the three pairs are measured in another 15 s. The containers are scratch data:
+delete `OUTDIR/fused_*.zarr` when the numbers are noted.
+
+## 5. Verdict template
 
 ```
 ## Alignment verdict: <xml>  (label <l>, <tm>/<rm> lambda)
@@ -121,5 +176,6 @@ Inliers: total T (per pair min/median/max)       Solver error: avg / min / max p
 Transforms vs expectation (translation-close): max rotation deg, scale range, max shear -- OK / FLAG <views>
 Change vs start: median / max corner displacement px per view
 Pictures: N pairs in OUT/shots (xy, xz) -- clean | doubles on sA-sB (~D px) | z offset on ... | not rendered (<why>)
+Cross-correlation: box ..., sA-sB D px (along / across the z axis of sX), a known-good pair reads D0 px -- agrees | off | not run
 Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concrete change>
 ```

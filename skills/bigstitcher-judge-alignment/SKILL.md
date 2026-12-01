@@ -1,14 +1,14 @@
 ---
 name: bigstitcher-judge-alignment
-description: Judge whether a BigStitcher / BigStitcher-Spark / multiview-reconstruction registration is good, from the numbers in the detect / match / solver logs and the XML itself -- inliers per view pair, failed pairs, connected views, solver residual error, and the plausibility of the solved transforms (rotation, scale, shear on data that should only translate) -- and say what to change next. Use it whenever someone asks "is this alignment good", "did the registration work", "why are there so few correspondences", "which of these two runs is better", wants a verdict on a solver log or an XML, or after any alignment run (also those driven by bigstitcher-tune-alignment). Renders headless BigDataViewer pictures of the view pairs with BigStitcher-Spark's `screenshot` command (0.1.4+) and reads them.
+description: Judge whether a BigStitcher / BigStitcher-Spark / multiview-reconstruction registration is good, from the numbers in the detect / match / solver logs and the XML itself -- inliers per view pair, failed pairs, connected views, solver residual error, and the plausibility of the solved transforms (rotation, scale, shear on data that should only translate) -- and say what to change next. Use it whenever someone asks "is this alignment good", "did the registration work", "why are there so few correspondences", "which of these two runs is better", wants a verdict on a solver log or an XML, or after any alignment run (also those driven by bigstitcher-tune-alignment). Renders headless BigDataViewer pictures of the view pairs with BigStitcher-Spark's `screenshot` command (0.1.4+) and reads them, and can measure how far apart two registered views really are by cross-correlating the image data (each view fused alone into the same box) -- the check for pairs with few or no correspondences and for comparing candidate registrations.
 ---
 
 # BigStitcher: judge an alignment
 
 An alignment is a chain of claims: the detector found real structure, the matcher linked the right points across
 each overlapping pair, the solver found transforms consistent with all links, and the result looks right on the
-data. Each claim has numbers, the last one has pictures; this skill reads them in that order and ends with a
-verdict and ONE concrete next step. The scripts in `scripts/` do the parsing and the rendering;
+data. Each claim has numbers, the last one has pictures and, where the correspondences cannot tell, a measurement on
+the image data itself; this skill reads them in that order and ends with a verdict and ONE concrete next step. The scripts in `scripts/` do the parsing and the rendering;
 `references/quality-metrics.md` holds the thresholds, the red flags, how to read the pictures and the verdict
 template -- read it the first time.
 
@@ -21,6 +21,8 @@ template -- read it the first time.
 - a BigStitcher-Spark release install, 0.2.0 or later (`install-release` into `~/bigstitcher-spark`); its `screenshot`
   makes the pictures and `render_pairs.sh` finds it (`SCREENSHOT=`,
   `BSS=`, the xml skill's finder, `~/bigstitcher-spark*/`) and exits 3 when there is none
+- a python with numpy for `registration_report.py` and the cross-correlation (`PY=/path/python`; scipy and Pillow are
+  used when present)
 
 Without the logs the XML alone still gives the transform plausibility and the overlap geometry; say which parts
 of the verdict are missing.
@@ -59,7 +61,19 @@ of the verdict are missing.
    changed. The reading rules, the caveats (dense tissue wants `--render slice`) and the cost are in
    quality-metrics.md section 3. No `screenshot` launcher (exit 3): say so and name the pairs to look at in
    BigDataViewer -- the failed ones, the fewest inliers, the view with the largest change.
-6. **Verdict.** Use the template below; rank GOOD / USABLE-CHECK / BAD by the tripwires, not by taste. When two
+6. **Cross-correlation, when the correspondences cannot tell.** A pair with few or no inliers, a view that was placed
+   without links of its own (an average, a manual transform), pictures that are inconclusive, or two candidate
+   registrations of the same data: `bash SKILL_DIR/scripts/crosscorrelate_pairs.sh /abs/solved.xml OUT/cc --box
+   x0,y0,z0,x1,y1,z1` fuses every view ALONE into that box of the global frame (BigStitcher-Spark `fusion`, one view
+   per channel; the project is not written) and reports per pair the 3-D shift that maximises the correlation of the
+   two band-passed volumes: `sA is displaced by (x, y, z) px against sB`, its length, its part along and across the
+   optical axis of the more coarsely sliced view, and how distinct the peak is. 0 = the views agree. Put the box
+   where the sample is in focus and where the registration was determined; without `--box` each pair gets the centre
+   of its overlap, which may hold little sample. Read every number against a pair that is known to be good in the
+   same dataset (the method has its own scatter, largest along the optical axis of a coarsely sliced view), and for
+   three views in one box check that the three shifts close (A-C minus B-C = A-B). It is a check, never a
+   registration: do not apply the shift. Rules and caveats: quality-metrics.md section 4.
+7. **Verdict.** Use the template below; rank GOOD / USABLE-CHECK / BAD by the tripwires, not by taste. When two
    runs are compared, same numbers side by side, the configuration with more inliers wins unless a tripwire
    (unconnected view, error far above the detection precision, implausible transform) fires.
 
@@ -72,6 +86,7 @@ Inliers: total T (per pair min/median/max)       Solver error: avg / min / max p
 Transforms vs expectation (translation-close): max rotation deg, scale range, max shear -- OK / FLAG <views>
 Change vs start: median / max corner displacement px per view
 Pictures: N pairs in OUT/shots (xy, xz) -- clean | doubles on sA-sB (~D px) | z offset on ... | not rendered (<why>)
+Cross-correlation: box ..., sA-sB D px (along / across the z axis of sX), a known-good pair reads D0 px -- agrees | off | not run
 Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concrete change>
 ```
 
@@ -96,5 +111,18 @@ Verdict: GOOD | USABLE, CHECK pairs ... | BAD because ...      Next: <one concre
 - `scripts/pick_pairs.py MATCH_LOG [--solve LOG] [--report JSON] [--captions OUT.json]` -- stdlib; the pairs worth a
   picture and why, as the `--pairs` value; captions (inliers, error) per pair for the sheet.
 - `scripts/contact_sheet.py SHOTS_DIR [--plane xy] [--captions JSON]` -- Pillow; one captioned sheet of a run's images.
+- `scripts/crosscorrelate_pairs.sh XML OUTDIR [--box x0,y0,z0,x1,y1,z1] [--pairs 'A,B;C,D'] [--setups 0-5] [-- --search 40
+  --downsample 2 ...]` -- the cross-correlation check: a working copy of the XML in `OUTDIR/project` (the tune skill's
+  `make_working_copy.py`) gets one bounding box per pair (or the one of `--box`) in global coordinates,
+  `create-fusion-container` + `fusion -vi` write every view alone into a channel of `OUTDIR/fused_cc_<i>.zarr` (float32,
+  uncompressed, 4 bytes per voxel and view: the automatic box is cut to 3e8 voxels, delete the containers afterwards),
+  then `crosscorrelation.py measure` prints the shifts and writes `crosscorrelation.json` and magenta / green
+  projections of the band-passed pair. A second run on the same boxes only measures again (another `--search`, grid
+  or band-pass). A registration that may be far off: `-- --search 130 --downsample 4`. Exit 3: no launchers; 4: no
+  numpy.
+- `scripts/crosscorrelation.py plan|measure ...` -- numpy (scipy, Pillow optional); the two steps around the fusion: the
+  boxes into the XML copy and `plan.json`, then reading the fused volumes (OME-Zarr v2), the masks (where a view has
+  data), the band-pass, the masked normalised cross-correlation by FFT and the peak.
 
-Use absolute paths for the XML. All scripts only read; `screenshot` never writes the XML.
+Use absolute paths for the XML. All scripts only read the project; `screenshot` never writes the XML, and
+`crosscorrelate_pairs.sh` writes only into its OUTDIR.
